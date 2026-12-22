@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from mutator.crapper_link import ensure_crapper
 from mutator.edn import dumps, keyword, loads
 from mutator.functions import mutation_file, mutation_namespace
 from mutator.model import FormResult, History, PriorForm
@@ -255,10 +256,10 @@ def _write_namespace(
     if not rendered and not merged:
         path.unlink(missing_ok=True)
         return None
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    # Atomic: uml-viewer or another agent reading the snapshot never sees half of it.
+    ensure_crapper().concurrency.write_text_atomic(
+        path,
         _render_snapshot(namespace, _snapshot_source(fresh, kept_forms, file_key), rendered, merged),
-        encoding="utf-8",
     )
     return path
 

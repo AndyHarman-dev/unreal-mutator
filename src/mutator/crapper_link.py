@@ -40,6 +40,7 @@ def ensure_crapper():
             ) from None
         sys.path.insert(0, str(sibling))
         import crapper
+    import crapper.concurrency
     import crapper.coverage
     import crapper.discover
     import crapper.languages

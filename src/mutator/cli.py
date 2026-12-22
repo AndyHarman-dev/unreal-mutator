@@ -607,14 +607,18 @@ def run(argv: list[str] | None = None) -> int:
     if not files:
         print("No source files to mutate.")
         return 0
-    if not options.scan:
-        _restore(root)
-    coverage = _prepare_coverage(options, root, files)
-    if coverage != 0:
-        return coverage
     if options.scan:
-        return _scan(options, root, files)
-    return _mutate_files(options, root, files)
+        coverage = _prepare_coverage(options, root, files)
+        return coverage if coverage != 0 else _scan(options, root, files)
+    # Mutation edits sources and runs the tests: one such run per project at a
+    # time, shared with crapper's coverage runs, so another agent never tests a
+    # mutant or has its backups restored away mid-run.
+    with ensure_crapper().concurrency.project_test_lock(root):
+        _restore(root)
+        coverage = _prepare_coverage(options, root, files)
+        if coverage != 0:
+            return coverage
+        return _mutate_files(options, root, files)
 
 
 def _tolerate_console_encoding() -> None:

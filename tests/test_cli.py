@@ -122,3 +122,24 @@ def test_a_failed_coverage_command_does_not_read_the_report(tmp_path, capsys):
     assert "will not be read" in captured.err
     assert "Baseline failed" not in captured.err
     assert path.read_text(encoding="utf-8").startswith("def place")
+
+
+def test_mutation_holds_the_project_test_lock_and_scan_does_not(tmp_path, monkeypatch):
+    """Another agent's coverage or mutation run on this project waits instead of colliding."""
+
+    import os
+
+    from mutator.crapper_link import ensure_crapper
+
+    held = ensure_crapper().concurrency._HELD
+    key = os.path.normcase(str((tmp_path / "target" / ".ubmode-tests.lock").resolve()))
+    seen = []
+    monkeypatch.setattr("mutator.cli._mutate_files", lambda options, root, files: seen.append(bool(held.get(key))) or 0)
+    monkeypatch.setattr("mutator.cli._scan", lambda options, root, files: seen.append(bool(held.get(key))) or 0)
+    path = tmp_path / "src" / "demo.py"
+    path.parent.mkdir()
+    path.write_text("def place(x):\n    return x > 0\n", encoding="utf-8")
+    assert run(["--no-coverage", "--root", str(tmp_path), "src/demo.py"]) == 0
+    assert run(["--scan", "--no-coverage", "--root", str(tmp_path), "src/demo.py"]) == 0
+    assert seen == [True, False]
+    assert not held.get(key)
