@@ -143,3 +143,19 @@ def test_mutation_holds_the_project_test_lock_and_scan_does_not(tmp_path, monkey
     assert run(["--scan", "--no-coverage", "--root", str(tmp_path), "src/demo.py"]) == 0
     assert seen == [True, False]
     assert not held.get(key)
+
+
+def test_blocked_cpp_coverage_is_reported_not_raised(tmp_path, monkeypatch, capsys):
+    from mutator.cli import _prepare_coverage
+    from mutator.crapper_link import ensure_crapper
+
+    crapper = ensure_crapper()
+    from crapper.unreal_coverage import CoverageBlocked
+
+    def blocked(*_args, **_kwargs):
+        raise CoverageBlocked("build stale: rebuild first.")
+
+    monkeypatch.setattr(crapper.runners, "run_coverage", blocked)
+    options = parse_args(["--root", str(tmp_path), "src/x.cpp"])
+    assert _prepare_coverage(options, tmp_path, [tmp_path / "src" / "x.cpp"]) == 3
+    assert "C++ coverage could not be measured: build stale" in capsys.readouterr().err

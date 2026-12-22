@@ -480,7 +480,13 @@ def _prepare_coverage(options: Options, root: Path, files: list[Path]) -> int:
             return result.code
         return 0
     crapper = ensure_crapper()
-    code = crapper.runners.run_coverage(root, files, None)
+    from crapper.unreal_coverage import CoverageBlocked
+
+    try:
+        code = crapper.runners.run_coverage(root, files, None)
+    except CoverageBlocked as exc:  # Unreal C++: stale build, no test filter, ...
+        print(f"C++ coverage could not be measured: {exc}", file=sys.stderr)
+        return 3
     if isinstance(code, int) and code != 0:
         return code
     return 0
