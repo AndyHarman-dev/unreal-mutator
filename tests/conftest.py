@@ -42,7 +42,6 @@ POSIX_TOOL_TESTS = {
     "test_xcodebuild_compiles_the_mutant_in_the_worker",
     "test_xcodebuild_workspace_compiles_the_mutant_in_the_worker",
     "test_a_compiling_mutant_survives_when_the_worker_catalog_is_real",
-    "test_swift_test_files_are_skipped_and_production_sources_are_kept",
     "test_an_unmutated_worker_build_failure_is_not_a_kill",
     "test_an_unmutated_worker_build_failure_without_output_is_not_a_kill",
 }
