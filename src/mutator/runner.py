@@ -72,6 +72,46 @@ def display_command(command: Command) -> str:
     return " ".join(shlex.quote(part) for part in command)
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _new_group_options() -> dict:
+    """Put the child in its own group so a timeout can take its children too."""
+
+    if _WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _windows_kill_tree(process: subprocess.Popen) -> bool:
+    result = subprocess.run(
+        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def kill_tree(process: subprocess.Popen) -> None:
+    """Kill `process` and everything it started.
+
+    taskkill can fail - access denied, or the tree already gone - so the
+    process itself is always killed afterwards as a fallback.
+    """
+
+    if _WINDOWS:
+        try:
+            killed = _windows_kill_tree(process)
+        except subprocess.TimeoutExpired:
+            killed = False
+        if not killed:
+            process.kill()
+        return
+    os.killpg(process.pid, signal.SIGKILL)
+
+
 class CommandRunner:
     def __init__(self, verbose: bool = False):
         self.verbose = verbose
@@ -97,9 +137,9 @@ class CommandRunner:
                 shell=isinstance(command, str),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,
                 text=True,
                 env=environment,
+                **_new_group_options(),
             )
         except OSError as exc:
             seconds = time.monotonic() - started
@@ -109,10 +149,21 @@ class CommandRunner:
             code = process.returncode if process.returncode is not None else 1
             timed_out = False
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, _err = process.communicate()
+            kill_tree(process)
+            # A grandchild that escaped the tree can still hold the pipe. Do
+            # not wait for it: take what is in the buffer and close the pipe.
+            try:
+                output, _err = process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                if process.stdout is not None:
+                    process.stdout.close()
+                output, _err = "", ""
             code = 124
             timed_out = True
+        except KeyboardInterrupt:
+            # Ctrl+C while the child runs must not leave its tree behind.
+            kill_tree(process)
+            raise
         seconds = time.monotonic() - started
         return CommandResult(code=code, timed_out=timed_out, seconds=seconds, output=output or "")
 
@@ -160,9 +211,10 @@ def _project_interpreter(directory: Path) -> str:
     """
 
     for name in (".venv", "venv"):
-        candidate = (directory / name / "bin" / "python").absolute()
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        for relative in (("bin", "python"), ("Scripts", "python.exe")):
+            candidate = (directory / name / Path(*relative)).absolute()
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
     return sys.executable
 
 
