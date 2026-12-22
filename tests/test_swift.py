@@ -157,7 +157,7 @@ def test_swift_test_files_are_skipped_and_production_sources_are_kept(tmp_path, 
     captured = capsys.readouterr()
     assert chosen == [source.resolve()]
     assert "Skipping test file" in captured.err
-    assert "Tests/DemoTests/Box.swift" in captured.err
+    assert str(Path("Tests") / "DemoTests" / "Box.swift") in captured.err
     assert "BoxTests.swift" in captured.err
 
 

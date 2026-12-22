@@ -1,3 +1,5 @@
+import pytest
+import os
 import sys
 
 from mutator.runner import CommandRunner, _clojure_command, _python_command, nearest
@@ -83,6 +85,7 @@ def test_python_command_keeps_the_virtualenv_symlink(tmp_path):
     assert _python_command(project) == [str(link.absolute()), "-m", "pytest"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="executable bit is POSIX-only; Windows treats any file as executable")
 def test_python_command_falls_back_when_the_virtualenv_cannot_run(tmp_path):
     project = tmp_path / "proj"
     binary = project / ".venv" / "bin" / "python"
@@ -149,7 +152,7 @@ def test_a_worker_overlay_is_imported_ahead_of_the_environment(tmp_path):
     worker = tmp_path / "target" / "mutation-workers" / "run-1" / "worker-0"
     (worker / "src").mkdir(parents=True)
     (worker / "src" / "demo.py").write_text("VALUE = 'worker'\n", encoding="utf-8")
-    command = f"{sys.executable} -c 'import demo; print(demo.VALUE)'"
+    command = f'"{sys.executable}" -c "import demo; print(demo.VALUE)"'
     result = CommandRunner().run(command, worker, 5)
     assert result.code == 0
     assert result.output.strip() == "worker"
