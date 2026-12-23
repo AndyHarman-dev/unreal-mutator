@@ -8,3 +8,4 @@ target/
 *.egg-info/
 dist/
 build/
+LastCoverageResults.log
