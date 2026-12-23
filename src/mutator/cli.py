@@ -624,6 +624,16 @@ def run(argv: list[str] | None = None) -> int:
     if options.scan:
         coverage = _prepare_coverage(options, root, files)
         return coverage if coverage != 0 else _scan(options, root, files)
+    if _has_cpp(files):
+        # C++ mutants would each need a UBT rebuild; the runner (plan 4.4 step 2)
+        # is not built, so the run stops here, before the worker preflight:
+        # a C++ run never reaches the workers.
+        print(
+            "Skipping C++ files: mutation runs for C++ are not built yet; --scan lists sites. "
+            "Complexity and coverage still work through crapper.",
+            file=sys.stderr,
+        )
+        return 0
     missing = _require_symlink_privilege()
     if missing:
         print(missing, file=sys.stderr)
@@ -637,6 +647,11 @@ def run(argv: list[str] | None = None) -> int:
         if coverage != 0:
             return coverage
         return _mutate_files(options, root, files)
+
+
+def _has_cpp(files: list[Path]) -> bool:
+    crapper = ensure_crapper()
+    return any(crapper.discover.language_of(path) == "cpp" for path in files)
 
 
 def _require_symlink_privilege() -> str | None:

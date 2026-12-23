@@ -262,4 +262,6 @@ def covered_lines(root: Path, source_path: Path, language: str) -> set[int] | No
         html = _covered_from_pairs(_lookup(bundle.form_html, path))
         if html is not None:
             return html
+    # C++ (Unreal): crapper's coverage runner writes Cobertura, which
+    # load_bundle merges into lcov, so the default lookup covers it.
     return _covered_from_pairs(_lookup(bundle.lcov, path))

@@ -68,6 +68,24 @@ def is_private(language: str, name: str, source: str, start: int, end: int) -> b
         return _typescript_private(name, header)
     if language == "swift":
         return _swift_private(header)
+    if language == "cpp":
+        return _cpp_private(source, start, end)
+    return False
+
+
+def _cpp_private(source: str, start: int, end: int) -> bool:
+    """The nearest access label above the function inside its class decides.
+
+    crapper's span starts at the signature, so the label `private:` sits in
+    the lines above it, inside the class body.
+    """
+
+    lines = _lines(source)
+    above = lines[max(0, start - 40) : start - 1] if start > 1 else []
+    for line in reversed(above):
+        stripped = line.strip()
+        if stripped in ("public:", "protected:", "private:"):
+            return stripped == "private:"
     return False
 
 

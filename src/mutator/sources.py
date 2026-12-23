@@ -15,6 +15,13 @@ Swift adds its own names. A directory component that ends with ``Tests``
 (``Tests``, ``AppTests``) is a test target at any depth, and so is a file
 named ``*Tests.swift``. ``.build``, ``.swiftpm``, and ``DerivedData`` are
 crapper SKIP_DIRS.
+
+C++ test files (``*.spec.cpp``, ``*Test.cpp``, ``*Tests.cpp``) are excluded by
+crapper's filename rule. A directory named ``Test`` or ending in ``Tests`` is
+a test path at any depth, matching crapper's C++ rule. ``Intermediate``,
+``Binaries``, ``Saved``, ``DerivedDataCache`` and ``ThirdParty`` are crapper
+SKIP_DIRS, and generated ``*.generated.h`` / ``*.gen.cpp`` are no language at
+all.
 """
 
 from __future__ import annotations
@@ -46,6 +53,14 @@ def _swift_test_relative(relative: Path) -> bool:
     return any(part.endswith("Tests") for part in relative.parts[:-1])
 
 
+def _cpp_test_relative(relative: Path) -> bool:
+    """A C++ directory named ``Test`` or ending in ``Tests`` holds tests."""
+
+    if relative.suffix not in (".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl"):
+        return False
+    return any(part == "Test" or part.endswith("Tests") for part in relative.parts[:-1])
+
+
 def _relative_to(path: Path, root: Path) -> Path | None:
     try:
         return path.resolve().relative_to(root.resolve())
@@ -63,7 +78,7 @@ def is_mutable_source(path: Path, root: Path, crapper) -> bool:
         return False
     if is_test_path(relative, set(crapper.discover.TEST_DIRS)):
         return False
-    if _swift_test_relative(relative):
+    if _swift_test_relative(relative) or _cpp_test_relative(relative):
         return False
     return not crapper.discover.is_test_file(path.name)
 
@@ -75,6 +90,8 @@ def is_skipped_test(path: Path, root: Path, crapper) -> bool:
     if relative is not None and is_test_path(relative, set(crapper.discover.TEST_DIRS)):
         return True
     if relative is not None and _swift_test_relative(relative):
+        return True
+    if relative is not None and _cpp_test_relative(relative):
         return True
     return crapper.discover.is_test_file(path.name)
 

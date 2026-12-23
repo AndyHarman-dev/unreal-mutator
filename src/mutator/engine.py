@@ -317,6 +317,11 @@ def mutate_file(
     file_key = source_key(path, root)
     if language is None:
         return RunResult(path=file_key, forms=[], written=[], skipped="unsupported file")
+    if language == "cpp":
+        # cli.run stops a C++-only run before this; a mixed run reaches here.
+        return RunResult(
+            path=file_key, forms=[], written=[], skipped="C++ mutation runs are not built yet"
+        )
     decoded = _decode(path)
     if decoded is None:
         return RunResult(path=file_key, forms=[], written=[], skipped="file is not UTF-8")
