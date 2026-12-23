@@ -137,13 +137,30 @@ Use a **writable, disposable project workspace** with the `.uproject` at its roo
   --test-filter Sample.Inventory --lines 42,46 Source/Sample/Inventory.cpp
 ```
 
-Use an explicit editor target present as `Source/<Name>.Target.cs`. The filter is a single automation name or substring; it may come from `[tests] default_filter` in `.ubmode/unreal.toml`. Unreal coverage uses crapper and requires a fresh measurement on an up-to-date baseline build; `--no-coverage` tries all sites in the selected lines or file. The preview does not accept existing coverage or custom commands and does not carry forward previous verdicts. `[tests] nullrhi` and `timeout_seconds` apply; `--timeout-factor` does not.
+Use an explicit editor target present as `Source/<Name>.Target.cs`. A project can map a file or glob to a single automation filter in `.ubmode/unreal.toml`:
+
+```toml
+[tests.map]
+"Source/**/InventoryRules.cpp" = "Project.Inventory.Rules"
+```
+
+`--test-filter` overrides the mapping, which overrides `[tests] default_filter`. Without any of them, the run stops. Patterns are case-sensitive paths relative to the nearest config's root; exact paths beat globs and conflicting globs stop the run. Use crapper and mutator versions with the shared mapping resolver. Mutator uses the same resolved filter for coverage, the original baseline and every trial.
+
+Unreal coverage uses crapper and requires a fresh measurement on an up-to-date baseline build; `--no-coverage` tries all sites in the selected lines or file, but still needs a test filter. The preview does not accept existing coverage or custom commands and does not carry forward previous verdicts. `[tests] nullrhi` and `timeout_seconds` apply; `--timeout-factor` does not.
 
 - **Execution:** build and test the original C++ and module rules first. The only temporary change for that baseline is enabling the reporter plugin. Each mutant is applied to source, rebuilt and tested in a fresh editor process. The runner must finish with the same test inventory, the selected receipt's module DLL loaded, a terminal report and exit code 0. Use deterministic tests that do not depend on state left on disk or in external services. `--no-schemata` is accepted for compatibility; same-process schema batching is experimental and cannot produce a CLI score.
 - **Scoring:** a completed test failure kills a mutant. MSVC compilation rejections appear as `EXCLUDED`, outside both outcome counts. A failed baseline, incorrect build, missing tests, crash, timeout, or unfinished trial stops the run without writing a snapshot. Empty selections or all-excluded runs also produce no snapshot.
 - **Restore:** the tool restores the source and `.uproject`, checks original input bytes and rebuilds the clean editor before writing a snapshot. The plugin copy, logs, test reports and recovery copies stay in `target/ubmut-*`. If `target/ubmut-pending.json` remains, stop using that workspace. Inspect the reported conflict and `journal.json` in each unverified `stage-N/`, latest first. That stage holds the planned originals; `displaced-on-stage/` and `displaced-on-restore/` hold files actually moved aside and can contain newer saves, even if a stage recorded a restore before a late save. Compare them with the current files (a path can be missing if interrupted between moves). Recover any intervening edits before restoring and rebuilding. Remove the marker only after verifying the original files and a successful clean build.
 
 The scanner uses crapper's offset-preserving macro rewrite, but does not select a synthetic preprocessor branch for mutation. Declaration conditions are not negated. Template arguments, `case` values and compile-time contexts remain excluded. C++ execution requires `--unreal-target`; it does not fall back to another language's runner.
+
+### Timing a physical mutation run
+
+The Unreal execution CLI prints wall time and saves `target/ubmut-*/timings.json`, next to its build and editor logs. It records coverage, baseline build and editor time, each mutant build and editor run, and the final clean rebuild. `other_seconds` includes preflight, lock wait, staging/restoration outside the build, and snapshot work. There is no coverage phase when `--no-coverage` is supplied. The coverage phase may include a fresh startup measurement or reuse a cached one.
+
+Use `phase_seconds.mutant_build` to estimate how much work a shared schema build might replace. Compare runs with the same target, filter, site selection, and warm/cold build conditions. Reusing an instrumented binary would not itself remove editor boots, coverage, or the clean rebuild; it would also add its own instrumentation build and baseline checks.
+
+Step status describes whether the phase completed, not a mutation verdict: an assertion that kills a mutant can come from a completed editor step. If a normal error or interrupt reaches cleanup after a run directory was created, the report records the elapsed work so far. The report is diagnostic only; it neither publishes scores nor clears a recovery marker. A forced process stop can prevent the timing report from being written.
 
 ### Reproduce the Unreal validation
 

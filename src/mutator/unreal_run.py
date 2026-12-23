@@ -16,6 +16,7 @@ from mutator.model import Site
 from mutator.runner import CommandRunner
 from mutator.unreal_batch import Trial, run_batch
 from mutator.unreal_stage import StageError, Workspace, check_local_path, check_project_trees, check_writable
+from mutator.unreal_timing import UnrealTiming
 
 PLUGIN = 'UBMutatorRunner'
 MAX_SITES = 16
@@ -90,8 +91,8 @@ def make_setup(root: Path, source: Path, target: str, test_filter: str | None) -
         raise UnrealRunError(f'expected one .Build.cs with a valid module name in {module}')
     config = crapper.ubconfig.config_for(source)
     settings = crapper.ubconfig.load_settings(config)
-    chosen = test_filter or settings.test_filter
-    if not chosen or not _FILTER.fullmatch(chosen):
+    chosen = crapper.ubconfig.resolve_test_filter(source, test_filter)
+    if not _FILTER.fullmatch(chosen):
         raise UnrealRunError('choose one automation test filter (letters, digits, dot, underscore or hyphen)')
     project = _project(root, config, settings)
     try:
@@ -277,13 +278,17 @@ class Outcome:
     excluded: dict[str, str] = field(default_factory=dict)
 
 
-def _naive(backend: Backend, workspace: Workspace, inputs: dict[Path, bytes], sites: list[Site]) -> Outcome:
+def _naive(
+    backend: Backend, workspace: Workspace, inputs: dict[Path, bytes], sites: list[Site], timing: UnrealTiming,
+) -> Outcome:
     outcome = Outcome()
     source = backend.setup.source
     original = inputs[source]
-    baseline = backend.build(inputs)
-    backend.tests(0, baseline, inputs)
-    for site in sites:
+    with timing.phase('baseline_build'):
+        baseline = backend.build(inputs)
+    with timing.phase('baseline_editor'):
+        backend.tests(0, baseline, inputs)
+    for number, site in enumerate(sites, 1):
         start, end = site.start, site.end
         if original[start:end] != site.original.encode():
             raise UnrealRunError(f'mutation source changed at byte {start}')
@@ -294,8 +299,10 @@ def _naive(backend: Backend, workspace: Workspace, inputs: dict[Path, bytes], si
         try:
             with workspace.stage({source: changed}, expected={source: original}):
                 mutant_inputs = {**inputs, source: changed}
-                dll = backend.build(mutant_inputs)
-                trial = backend.tests(1, dll, mutant_inputs)
+                with timing.phase('mutant_build', trial=number):
+                    dll = backend.build(mutant_inputs)
+                with timing.phase('mutant_editor', trial=number):
+                    trial = backend.tests(1, dll, mutant_inputs)
         except BuildError as exc:
             if not exc.compiler_error:
                 raise
@@ -305,7 +312,9 @@ def _naive(backend: Backend, workspace: Workspace, inputs: dict[Path, bytes], si
     return outcome
 
 
-def execute(setup: Setup, original: bytes, sites: list[Site], *, verbose: bool = False) -> Outcome:
+def execute(
+    setup: Setup, original: bytes, sites: list[Site], *, verbose: bool = False, timing: UnrealTiming | None = None,
+) -> Outcome:
     if len(sites) > MAX_SITES:
         raise UnrealRunError(f'{len(sites)} sites selected; limit to {MAX_SITES} with --lines for this preview')
     clean = {setup.source: original, **{path: path.read_bytes() for path in
@@ -314,8 +323,10 @@ def execute(setup: Setup, original: bytes, sites: list[Site], *, verbose: bool =
     _unchanged(setup.root, clean)
     if not sites:
         raise UnrealRunError('no eligible C++ sites selected; no snapshot written')
+    timing = timing if timing is not None else UnrealTiming()
     workspace = Workspace(setup.root)
     log_dir = workspace.begin()
+    timing.directory = log_dir
     backend = Backend(setup, log_dir, verbose)
     plugins = log_dir / 'plugins'
     entered = False
@@ -324,12 +335,13 @@ def execute(setup: Setup, original: bytes, sites: list[Site], *, verbose: bool =
         descriptor = _descriptor(setup.project, clean[setup.project], plugins)
         with workspace.stage({setup.project: descriptor}, expected={setup.project: clean[setup.project]}):
             entered = True
-            return _naive(backend, workspace, {**clean, setup.project: descriptor}, sites)
+            return _naive(backend, workspace, {**clean, setup.project: descriptor}, sites, timing)
     finally:
         if not workspace.restore_failed:
             if entered:
                 workspace.verify_restore()
-                backend.build(clean)  # verifies original bytes before and after the restore build
+                with timing.phase('clean_rebuild'):
+                    backend.build(clean)  # verifies original bytes before and after the restore build
             workspace.finish()
         else:
             print(f'Unreal workspace restore not verified; see {workspace.marker}', file=sys.stderr)

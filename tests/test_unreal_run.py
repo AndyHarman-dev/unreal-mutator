@@ -8,8 +8,10 @@ import pytest
 
 from mutator import cli, engine, unreal_run, unreal_stage
 from mutator.functions import sites_in_file
+from mutator.model import RunResult
 from mutator.unreal_batch import BatchProgress, BatchResult, Trial
 from mutator.unreal_stage import StageError, Workspace
+from mutator.unreal_timing import UnrealTiming
 
 RULES = b'''using UnrealBuildTool;\r\npublic class Demo : ModuleRules {\r\n    public Demo(ReadOnlyTargetRules Target) : base(Target) { }\r\n}\r\n'''
 SOURCE = b'''bool boundary(int x) { return x < 3; }\r\nbool flag(bool x) { return !x; }\r\n'''
@@ -45,6 +47,15 @@ def _project(root):
     setup = unreal_run.Setup(descriptor, source, rules, 'DemoEditor', build, editor, 'Test', 60, True)
     sites = sites_in_file(SOURCE.decode(), source, root, 'Source/Demo/Demo.cpp')
     return setup, sites
+
+
+def _configure(setup, tests=''):
+    config = setup.root / '.ubmode/unreal.toml'
+    config.parent.mkdir()
+    config.write_text(f'[project]\nengine = {json.dumps(setup.editor.parents[3].as_posix())}\n{tests}', encoding='utf-8')
+    # Site discovery in _project happened before the config existed. A real CLI
+    # invocation starts fresh, without the negative lookup cached by the fixture.
+    unreal_run.ensure_crapper().ubconfig.find_config.cache_clear()
 
 
 def test_stage_restores_exact_bytes_and_keeps_recovery_copy(tmp_path):
@@ -201,16 +212,14 @@ def test_verifies_the_editor_receipt_and_dll_freshness(tmp_path):
 
 @pytest.mark.skipif(os.name != 'nt', reason='requires Win64 editor setup and directory junctions')
 @pytest.mark.parametrize('relative', ['target', 'Saved/ubmode', 'Binaries', 'Plugins/P/Binaries', '.metrics'])
-def test_cli_rejects_junction_before_locks_coverage_or_build(tmp_path, monkeypatch, relative):
+def test_cli_rejects_junction_before_locks_coverage_or_build(tmp_path, monkeypatch, capsys, relative):
     setup, _ = _project(tmp_path / 'project')
     outside = tmp_path / 'untouched'
     outside.mkdir()
     link = setup.root / relative
     link.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['cmd.exe', '/D', '/C', 'mklink', '/J', str(link), str(outside)], check=True, capture_output=True)
-    config = setup.root / '.ubmode/unreal.toml'
-    config.parent.mkdir()
-    config.write_text(f'[project]\nengine = {json.dumps(setup.editor.parents[3].as_posix())}\n')
+    _configure(setup)
     crapper = unreal_run.ensure_crapper()
 
     def unexpected(*args, **kwargs):
@@ -221,6 +230,7 @@ def test_cli_rejects_junction_before_locks_coverage_or_build(tmp_path, monkeypat
     monkeypatch.setattr(unreal_run.Backend, 'build', unexpected)
     options = cli.Options('run', project_root=setup.root, unreal_target=setup.target, test_filter=setup.test_filter)
     assert cli._run_unreal(options, setup.root, [setup.source]) == 2
+    assert 'linked workspace path' in capsys.readouterr().err
     assert list(outside.iterdir()) == []
 
 
@@ -242,6 +252,36 @@ def test_unreal_rejects_history_only_or_stale_coverage_options(tmp_path):
     options = cli.Options('run', project_root=setup.root, unreal_target=setup.target)
     for flag in ('since_last_run', 'use_existing_coverage'):
         assert cli._run_unreal(replace(options, **{flag: True}), setup.root, [setup.source]) == 1
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='requires Win64 editor setup')
+@pytest.mark.parametrize(('override', 'expected'), [(None, 'Suite.Mapped'), ('Suite.Override', 'Suite.Override')])
+def test_mutator_reuses_the_resolved_filter_for_coverage_and_trials(tmp_path, monkeypatch, capsys, override, expected):
+    setup, _ = _project(tmp_path)
+    _receipt(setup)
+    _configure(setup, '[tests.map]\n"Source/**/Demo.cpp" = "Suite.Mapped"\n')
+    calls = []
+
+    def prepare(options, root, files):
+        calls.append(('coverage', options.test_filter))
+        return 0
+
+    def mutate(settings, root, *, timing, **kwargs):
+        calls.append(('trials', settings.test_filter))
+        timing.directory = root / 'target/ubmut-test'
+        timing.directory.mkdir()
+        return RunResult(settings.source.as_posix(), [], [])
+
+    monkeypatch.setattr(cli, '_prepare_coverage', prepare)
+    monkeypatch.setattr(cli, 'unreal_covered_lines', lambda *args: set())
+    monkeypatch.setattr(cli, 'mutate_unreal_file', mutate)
+    options = cli.Options('run', project_root=setup.root, unreal_target=setup.target, test_filter=override)
+    assert cli._run_unreal(options, setup.root, [setup.source]) == 0
+    assert calls == [('coverage', expected), ('trials', expected)]
+    assert f'Unreal test filter: {expected}' in capsys.readouterr().err
+    data = json.loads((setup.root / 'target/ubmut-test/timings.json').read_text(encoding='utf-8'))
+    assert data['test_filter'] == expected
+    assert [step['phase'] for step in data['steps']] == ['coverage']
 
 
 def _simulate_backend(monkeypatch, setup, *, unbuildable=b'  x', clean_fails=False):
@@ -269,12 +309,21 @@ def _simulate_backend(monkeypatch, setup, *, unbuildable=b'  x', clean_fails=Fal
 def test_naive_tests_raw_baseline_and_excludes_compile_failure(tmp_path, monkeypatch):
     setup, sites = _project(tmp_path)
     trace = _simulate_backend(monkeypatch, setup)
-    result = unreal_run.execute(setup, SOURCE, sites)
+    timing = UnrealTiming()
+    with timing.report(tmp_path, target=setup.target, source=setup.source.relative_to(tmp_path), test_filter=setup.test_filter):
+        result = unreal_run.execute(setup, SOURCE, sites, timing=timing)
     mutant = SOURCE.replace(b' < ', b'  <=  ')
     assert trace == [('build', SOURCE, False), ('test', SOURCE, 0), ('build', mutant, False), ('test', mutant, 1),
                      ('build', SOURCE.replace(b'!x', b'  x'), False), ('build', SOURCE, True)]
     assert result.verdicts == {sites[0].mutation_id: 'killed'}
     assert list(result.excluded) == [sites[1].mutation_id]
+    data = json.loads((timing.directory / 'timings.json').read_text(encoding='utf-8'))
+    assert data['status'] == 'completed' and 'coverage' not in data['phase_seconds']
+    assert [(step['phase'], step.get('trial'), step['status']) for step in data['steps']] == [
+        ('baseline_build', None, 'completed'), ('baseline_editor', None, 'completed'),
+        ('mutant_build', 1, 'completed'), ('mutant_editor', 1, 'completed'),
+        ('mutant_build', 2, 'failed'), ('clean_rebuild', None, 'completed'),
+    ]
     assert setup.source.read_bytes() == SOURCE and setup.rules.read_bytes() == RULES
     assert not (tmp_path / 'target/ubmut-pending.json').exists()
 

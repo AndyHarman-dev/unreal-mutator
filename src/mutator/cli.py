@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from mutator.crapper_link import ensure_crapper
@@ -95,8 +95,8 @@ Options:
   --lines <n,n,...>             Run only mutations on these source lines.
   --no-coverage                 Treat every site as covered.
   --test-filter NAME            C++ (Unreal): automation test filter for
-                                coverage and mutations; else [tests]
-                                default_filter in .ubmode/unreal.toml.
+                                coverage and mutations. Overrides [tests.map]
+                                and [tests] default_filter in .ubmode/unreal.toml.
   --unreal-target NAME          Unreal preview: opt in to a Win64 mutation
                                 run for one .cpp file in a writable, disposable
                                 project. Close other editors before running.
@@ -666,6 +666,7 @@ def run(argv: list[str] | None = None) -> int:
 def _run_unreal(options: Options, root: Path, files: list[Path]) -> int:
     from mutator.unreal_run import UnrealRunError, check_workspace, make_setup, verify_editor_build
     from mutator.unreal_stage import StageError
+    from mutator.unreal_timing import UnrealTiming
 
     if len(files) != 1 or not _has_cpp(files):
         print('--unreal-target requires exactly one C++ source file.', file=sys.stderr)
@@ -680,23 +681,30 @@ def _run_unreal(options: Options, root: Path, files: list[Path]) -> int:
     if options.since_last_run:
         print('The Unreal preview does not accept --since-last-run; each selected site runs again.', file=sys.stderr)
         return 1
+    timing = UnrealTiming()
     crapper = ensure_crapper()
     try:
         (path,) = files
         setup = make_setup(root, path, options.unreal_target, options.test_filter)
         marker = root / 'target' / 'ubmut-pending.json'
         editor_lock = root / 'Saved' / 'ubmode' / 'tests.lock'
-        with crapper.concurrency.project_test_lock(root), crapper.concurrency.exclusive(editor_lock, 'Unreal tests'):
+        with (
+            crapper.concurrency.project_test_lock(root),
+            crapper.concurrency.exclusive(editor_lock, 'Unreal tests'),
+            timing.report(root, target=setup.target, source=path.relative_to(root), test_filter=setup.test_filter),
+        ):
             if marker.exists():
                 raise StageError(f'interrupted Unreal mutation run; inspect {marker} before running coverage or builds')
             check_workspace(setup)
+            print(f'Unreal test filter: {setup.test_filter}', file=sys.stderr, flush=True)
             if not options.no_coverage:
-                verify_editor_build(setup)
-                if _prepare_coverage(options, root, files):
-                    return 2
+                with timing.phase('coverage'):
+                    verify_editor_build(setup)
+                    if _prepare_coverage(replace(options, test_filter=setup.test_filter), root, files):
+                        return 2
             result = mutate_unreal_file(
                 setup, root, covered_lines=None if options.no_coverage else unreal_covered_lines(root, path),
-                ignore_coverage=options.no_coverage, lines=options.lines, verbose=options.verbose,
+                ignore_coverage=options.no_coverage, lines=options.lines, verbose=options.verbose, timing=timing,
             )
     except (UnrealRunError, StageError, OSError, ValueError) as exc:
         print(f'Unreal mutation stopped: {exc}', file=sys.stderr)

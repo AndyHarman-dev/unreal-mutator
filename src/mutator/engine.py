@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from mutator.crapper_link import ensure_crapper
 from mutator.functions import form_digests, form_spans, sites_in_file
@@ -12,6 +13,9 @@ from mutator.model import FormResult, RunResult, Site
 from mutator.report import format_scan
 from mutator.runner import Command, CommandRunner, display_command, test_plan
 from mutator.workers import WorkerBuildFailure, run_mutants
+
+if TYPE_CHECKING:
+    from mutator.unreal_timing import UnrealTiming
 
 
 def restore_backups(root: Path) -> list[Path]:
@@ -368,7 +372,7 @@ def mutate_file(
 
 def mutate_unreal_file(
     setup, root: Path, *, covered_lines: set[int] | None, ignore_coverage: bool,
-    lines: set[int] | None, verbose: bool,
+    lines: set[int] | None, verbose: bool, timing: UnrealTiming | None = None,
 ) -> RunResult:
     from mutator.unreal_run import UnrealRunError, execute
     from mutator.unreal_stage import check_project_trees
@@ -384,7 +388,7 @@ def mutate_unreal_file(
     _warn_uncovered(file_key, found, covered_lines, ignore_coverage)
     # The shared history has no editor-target, test-filter or test provenance.
     selected = [site for site in found if covered[site.mutation_id] and (lines is None or site.line in lines)]
-    executed = execute(setup, original, selected, verbose=verbose)
+    executed = execute(setup, original, selected, verbose=verbose, timing=timing)
     outcomes = executed.verdicts
     for site in selected:
         if reason := executed.excluded.get(site.mutation_id):
