@@ -65,23 +65,23 @@ def test_cpp_operators_match_the_other_languages_and_negate_conditions(tmp_path)
         "Count == 1",
         "Count != 2",
         "Count > 0",
-        "(Count < 5)",  # do-while: the condition is its parenthesized form
+        "Count < 5",
         "I < Count",
         "!Ready",
     }
-    # The do-while condition is negated as its parenthesized form, both real.
-    assert ("(Count < 5)", "!((Count < 5))") in pairs
+    assert ("0", "1") in pairs
+    assert ("1", "0") in pairs
     # all sites belong to Total
     assert {site.name for site in sites} == {"Total"}
     assert {site.namespace for site in sites} == {"Game"}
 
 
 EXCLUDED = """\
+consteval int J(int X) { return X + 1; }
 int Work(int Count, int Boost = 1 + 2)
 {
-    static_assert(Count > 0, "positive");
+    static_assert(2 > 0, "positive");
     constexpr int K = 1 + 2;
-    consteval int J(int X) { return X + 1; }
     enum class EKind { A = 1, B = 2 };
     int Values[1 + 1] = {};
     check(Count > 0);
@@ -92,9 +92,9 @@ int Work(int Count, int Boost = 1 + 2)
     UE_CLOG(Count > 0.5f, LogTemp, Warning, TEXT("y"));
     SCOPE_CYCLE_COUNTER(STAT_X);
     TRACE_CPUPROFILER_EVENT_SCOPE(Work);
-    switch (Count) { case 1: return 2; default: break; }
+    switch (Count) { case 1 + 1: return 2; default: break; }
     TArray<int, 1 + 1> Rows;
-    return 0;
+    return 2;
 }
 """
 
@@ -111,7 +111,7 @@ def test_sites_inside_rewritten_macro_arguments_are_dropped(tmp_path):
     path = _module(tmp_path, "Tick.cpp", source)
     sites = sites_in_file(source, path, tmp_path, "Source/Game/Tick.cpp")
     # only the if's sites survive; the UE_LOG argument's `Dt > 0` does not
-    assert _pairs(sites) == {("Dt > 0.f", "!(Dt > 0.f)"), (">", ">=")}
+    assert _pairs(sites) == {("Dt > 0.f", "!(Dt > 0.f)"), (">", ">="), ("1", "0")}
 
 
 PRIVATE = """\

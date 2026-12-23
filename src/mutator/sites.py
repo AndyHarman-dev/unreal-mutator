@@ -6,14 +6,7 @@ Swift use the same decisions as Java, spelled in that language. TypeScript
 also mutates `??` to `||` and `?.` to `.` (removed on a call or index).
 Swift mutates `??` to `||` and wraps a boolean condition of `if`, `guard`,
 `while`, or `repeat-while` in `!()`. JavaScript files use the TypeScript
-rules.
-
-C++ uses the same operator set, with `nullptr` left alone, and wraps the
-condition of `if`, `while`, `for`, and `do`-`while` in `!()`. The sites come
-from crapper's C++ parse (macro rewrite, `#if` fallback), so a span always
-points at real text: a site inside a rewritten macro's arguments is skipped,
-because a mutation there never reaches a compiled expression. See
-`cpp_sites` for the excluded contexts.
+rules. C++ site and expression ranges come from `cpp_sites`.
 """
 
 from __future__ import annotations
@@ -434,229 +427,21 @@ def _visit(node, data: bytes, language: str, found: list[RawSite]) -> None:
         stack.extend(reversed(current.children))
 
 
-# --- C++ ----------------------------------------------------------------------
-
-
-_CPP_CONDITION_HOSTS = frozenset({"if_statement", "while_statement", "for_statement", "do_statement"})
-# A mutation here is either uncompilable (a cheap fake kill) or not runtime
-# behavior. Values compile into declarations and types; `static_assert` and
-# `constexpr` fold at compile time; preprocessor lines are not code.
-_CPP_EXCLUDED = frozenset(
-    {
-        "preproc_if",
-        "preproc_ifdef",
-        "preproc_else",
-        "preproc_elif",
-        "preproc_call",
-        "static_assert_declaration",
-        "array_declarator",
-        "enumerator",
-        "optional_parameter_declaration",
-        "template_argument_list",
-        "template_parameter_list",
-    }
-)
-_CPP_STATEMENT_MACROS = frozenset(
-    {
-        "check",
-        "checkf",
-        "checkSlow",
-        "checkfSlow",
-        "checkCode",
-        "verify",
-        "verifyf",
-        "verifySlow",
-        "verifyfSlow",
-        "ensure",
-        "ensureMsgf",
-        "ensureAlways",
-        "ensureAlwaysMsgf",
-        "UE_LOG",
-        "UE_CLOG",
-        "UE_VLOG",
-        "SCOPE_CYCLE_COUNTER",
-        "QUICK_SCOPE_CYCLE_COUNTER",
-        "TRACE_CPUPROFILER_EVENT_SCOPE",
-    }
-)
-
-
-def _cpp_in_excluded(node) -> bool:
-    current = node.parent
-    while current is not None:
-        if current.type in _CPP_EXCLUDED:
-            return True
-        if current.type == "case_statement" and node in current.children and _before_colon(current, node):
-            return True
-        current = current.parent
-    return False
-
-
-def _before_colon(case, node) -> bool:
-    for child in case.children:
-        if child.type == ":":
-            return False
-        if child.id == node.id:
-            return True
-    return False
-
-
-def _cpp_in_constexpr(node) -> bool:
-    current = node.parent
-    while current is not None:
-        if current.type in ("declaration", "function_definition"):
-            for child in current.children:
-                if child.type == "type_qualifier":
-                    text = " ".join(_qualifier_leaves(child))
-                    if "constexpr" in text or "consteval" in text:
-                        return True
-        current = current.parent
-    return False
-
-
-def _qualifier_leaves(node):
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current.child_count == 0:
-            yield current.type
-        stack.extend(reversed(current.children))
-
-
-def _cpp_call_name(data: bytes, node) -> str | None:
-    function = node.child_by_field_name("function")
-    if function is None or function.type != "identifier":
-        return None
-    return data[function.start_byte : function.end_byte].decode("utf-8")
-
-
-def _cpp_in_statement_macro(data: bytes, node) -> bool:
-    """Inside the arguments of a check/ensure/verify/logging macro call."""
-
-    current = node.parent
-    while current is not None:
-        if current.type == "argument_list":
-            call = current.parent
-            if call is not None and call.type == "call_expression":
-                name = _cpp_call_name(data, call)
-                if name is not None and name in _CPP_STATEMENT_MACROS:
-                    return True
-        current = current.parent
-    return False
-
-
-def _cpp_condition(node):
-    """The expression a condition host tests: `condition_clause`'s value, a
-    `do`-`while`'s parenthesized expression, a `for`'s condition field."""
-
-    value = node.child_by_field_name("condition")
-    if value is not None and node.type == "do_statement":
-        return value
-    if node.type == "for_statement":
-        return value
-    clause = node.child_by_field_name("condition")
-    if clause is not None and clause.type == "condition_clause":
-        inner = clause.child_by_field_name("value")
-        return inner
-    return None
-
-
-def _cpp_condition_of(node):
-    """The tested expression for an if/while (condition_clause) or do/for (field)."""
-
-    if node.type in {"if_statement", "while_statement"}:
-        clause = node.child_by_field_name("condition")
-        if clause is not None and clause.type == "condition_clause":
-            return clause.child_by_field_name("value")
-        return None
-    if node.type in {"for_statement", "do_statement"}:
-        return node.child_by_field_name("condition")
-    return None  # a switch compares one value against labels; no condition to negate
-
-
-def _cpp_visit(node, data: bytes, found: list[RawSite]) -> None:
-    """Sites in one node: conditions first (whole expression), then leaves."""
-
-    condition = _cpp_condition_of(node)
-    if condition is not None and condition.type not in ("condition_clause",):
-        original = _text(data, condition)
-        if original.strip() and not _cpp_skip_node(condition, data):
-            _add(found, condition, original, f"!({original})", "conditional")
-
-    if node.child_count == 0:
-        token = _text(data, node)
-        parent = _parent_type(node)
-        if _cpp_skip_node(node, data):
-            return
-        _visit_binary(node, token, parent, "cpp", found)
-        _visit_not(node, token, parent, found)
-        _visit_negation(node, token, parent, found)
-        _visit_boolean_token(node, token, found)
-        _visit_constant(node, token, found)
-
-
-def _cpp_skip_node(node, data: bytes) -> bool:
-    return _cpp_in_excluded(node) or _cpp_in_constexpr(node) or _cpp_in_statement_macro(data, node)
-
-
-def _visit_cpp(root, data: bytes, found: list[RawSite]) -> None:
-    # An explicit stack: a 1,200-term expression must not raise RecursionError.
-    stack = [root]
-    while stack:
-        current = stack.pop()
-        _cpp_visit(current, data, found)
-        stack.extend(reversed(current.children))
-
-
-def _in_span(start: int, end: int, spans) -> bool:
-    return any(span.start_byte <= start < span.end_byte or span.start_byte < end <= span.end_byte for span in spans)
-
-
 def cpp_sites(source: str, path: str) -> list[RawSite]:
-    """C++ mutation sites, from crapper's parse of the file.
+    from mutator.cpp_sites import expression_sites
 
-    crapper rewrites Unreal macros before parsing, keeping byte offsets, so a
-    site's span always points at the same bytes in the original file. A site
-    inside a rewritten macro's span (the macro's own arguments, e.g. the
-    format expression inside `UE_LOG(...)`) is dropped: mutating those bytes
-    changes the macro call's arguments, not a compiled expression in the
-    function's body. Sites in the rest of the tree are real text.
-    """
-
-    crapper = ensure_crapper()
-    parsed = crapper.languages.cpp.parse_file(source, path)
-    found: list[RawSite] = []
-    _visit_cpp(parsed.tree.root_node, parsed.data, found)
-    kept = [site for site in found if not _is_rewritten_span(site, parsed.rewrites)]
-    kept.sort(key=lambda site: (site.line, site.start, site.end))
-    return kept
-
-
-def _is_rewritten_span(site: RawSite, rewrites) -> bool:
-    """True when the rewriter blanked or replaced the site's bytes.
-
-    `erase` and `stub` blank a macro's whole call, `unwrap` (TEXT) blanks the
-    name and parentheses, and `rewrite` replaces the name's bytes. A site in
-    those bytes would patch text the compiler never sees as that expression.
-    """
-
-    for rewrite in rewrites:
-        if rewrite.action in ("unwrap", "rewrite"):
-            continue  # the arguments are kept as written
-        if rewrite.start_byte <= site.start < rewrite.end_byte:
-            return True
-    return False
+    return [candidate.site for candidate in expression_sites(source, path)]
 
 
 def discover_raw(source: str, language: str, path: str) -> list[RawSite]:
     """Mutation sites in source order. Offsets are UTF-8 byte offsets."""
 
+    if language == "cpp":
+        return cpp_sites(source, path)
     crapper = ensure_crapper()
     data = source.encode("utf-8")
     grammar = _grammar(language, path)
     found: list[RawSite] = []
-    if language == "cpp":
-        return cpp_sites(source, path)
     _data, tree = crapper.languages.treesitter.parse(source, grammar)
     if language == "clojure":
         _visit_clojure(tree.root_node, data, found)
