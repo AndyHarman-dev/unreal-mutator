@@ -21,7 +21,7 @@ The first run of a tree executes every covered mutant. Start with the file you a
 ```bash
 ./mutator src/demo/core.clj          # one file, or a directory
 ./mutator --scan src/demo           # list sites, do not run tests
-./mutator --changed                 # git additions and edits
+./mutator --changed                 # additions and edits (Git or Perforce; exit 4 if none)
 ./mutator --mutate-all              # rerun killed mutants too
 ./mutator --no-coverage             # do not skip uncovered lines
 ./mutator --use-existing-coverage   # read reports already on disk

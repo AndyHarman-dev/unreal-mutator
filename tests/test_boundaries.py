@@ -478,11 +478,41 @@ def test_changed_from_a_subdirectory_stays_inside_it(tmp_path):
     assert chosen == [below.resolve()]
 
 
+def test_changed_includes_a_nested_git_repositorys_changes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("UBMODE_VCS", "git")
+    _init_repo(tmp_path)
+    nested = tmp_path / "Plugins" / "Kit"
+    nested.mkdir(parents=True)
+    _init_repo(nested)
+    (nested / "src").mkdir()
+    (nested / "src" / "rules.py").write_text("def place(x):\n    return x > 0\n", encoding="utf-8")
+    assert run(["--scan", "--no-coverage", "--root", str(tmp_path), "--changed"]) == 0
+    assert "rules.py" in capsys.readouterr().out
+
+
+def test_changed_with_an_older_crapper_asks_for_an_update(tmp_path, monkeypatch):
+    """A crapper from before vcs.changed_files is a clear error, not a traceback."""
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("mutator.cli.ensure_crapper", lambda: SimpleNamespace(vcs=SimpleNamespace()))
+    with pytest.raises(GitStatusError, match="update crapper") as caught:
+        _changed_files(tmp_path)
+    assert caught.value.code == 1
+
+
+def test_changed_with_no_sources_exits_without_running(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("UBMODE_VCS", "git")
+    _init_repo(tmp_path)
+    assert run(["--scan", "--no-coverage", "--root", str(tmp_path), "--changed"]) == 4
+    assert "no mutation scan or tests ran" in capsys.readouterr().err
+
+
 def test_an_empty_git_error_uses_the_fallback_text(monkeypatch, tmp_path):
     def fail(args, **kwargs):
         return subprocess.CompletedProcess(args, 128, b"", b"   \n")
 
-    monkeypatch.setattr("mutator.cli.subprocess.run", fail)
+    monkeypatch.setattr(ensure_crapper().vcs.subprocess, "run", fail)
     with pytest.raises(GitStatusError, match="git status failed") as caught:
         _changed_files(tmp_path)
     assert caught.value.code == 128

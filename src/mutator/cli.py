@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -84,7 +82,9 @@ Options:
   -s, --source-root <path>      Walk this tree instead of the project root.
                                 May be repeated.
   --changed                     Mutate added and modified source files from
-                                git status.
+                                the nearest VCS (Git or Perforce), including
+                                edits inside nested Git repos and submodules.
+                                Exit 4 when it selects none: nothing ran.
   --scan                        List mutation sites. Do not run tests or
                                 write metrics.
   --mutate-all                  Run every covered site, including ones the
@@ -153,6 +153,7 @@ Exit codes:
   1  usage error
   2  baseline tests failed
   3  at least one mutant survived, or C++ coverage could not be measured
+  4  --changed selected no source file; nothing was scanned or run
 
 Coverage, when it is produced, uses the same commands as crapper:
   Clojure      clj -M:cov --lcov
@@ -363,53 +364,16 @@ class GitStatusError(Exception):
         self.message = message
 
 
-def _git(root: Path, *args: str) -> bytes:
-    result = subprocess.run(
-        ["git", "-C", os.fspath(root), *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if result.returncode != 0:
-        message = os.fsdecode(result.stderr).strip() or "git status failed"
-        raise GitStatusError(result.returncode, message)
-    return result.stdout
-
-
 def _changed_files(root: Path) -> list[Path]:
-    """Added and modified files under `root`, as paths from the repo root.
-
-    `-z` keeps spaces and non-ASCII names intact. A missing path, including a
-    deletion, is left out. A rename is the new file only.
-    """
+    """Added and modified files under `root`, from crapper's shared VCS listing."""
 
     vcs = ensure_crapper().vcs
-    if vcs.detect(root) == "p4":
-        try:
-            return vcs.p4_changed_files(root)
-        except vcs.P4Error as exc:
-            raise GitStatusError(exc.code, str(exc)) from None
-    toplevel = Path(os.fsdecode(_git(root, "rev-parse", "--show-toplevel")).strip())
-    status = _git(
-        root,
-        "status",
-        "--porcelain",
-        "-z",
-        "--no-renames",
-        "--untracked-files=all",
-        "--",
-        ".",
-    )
-    root_resolved = root.resolve()
-    found: list[Path] = []
-    for entry in status.split(b"\0"):
-        if len(entry) <= 3:
-            continue
-        path = (toplevel / os.fsdecode(entry[3:])).resolve()
-        if not path.is_file() or not path.is_relative_to(root_resolved):
-            continue
-        found.append(path)
-    return found
+    if not hasattr(vcs, "changed_files"):
+        raise GitStatusError(1, "mutator --changed needs the shared VCS listing; update crapper or pass files explicitly.")
+    try:
+        return vcs.changed_files(root)
+    except vcs.VcsError as exc:
+        raise GitStatusError(exc.code, str(exc)) from None
 
 
 def _positionals(root: Path, args: list[str]) -> tuple[list[Path], list[str]]:
@@ -634,6 +598,9 @@ def run(argv: list[str] | None = None) -> int:
         print(exc.message, file=sys.stderr)
         return exc.code
     if not files:
+        if options.changed:
+            print("--changed selected no source files, so no mutation scan or tests ran.", file=sys.stderr)
+            return ensure_crapper().vcs.NOT_INSPECTED
         if options.unreal_target and not options.scan:
             print('No source file selected for Unreal mutation.', file=sys.stderr)
             return 1
