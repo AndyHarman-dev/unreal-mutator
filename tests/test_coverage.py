@@ -1,8 +1,38 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from mutator.cli import run
-from mutator.coverage import covered_lines
+from mutator.coverage import covered_lines, unreal_covered_lines
+
+
+def test_unreal_coverage_ignores_raw_and_unrelated_reports(tmp_path):
+    source = tmp_path / 'Source' / 'Demo.cpp'
+    directory = tmp_path / 'target/coverage/cpp'
+    directory.mkdir(parents=True)
+
+    def write(name, lines):
+        rows = ''.join(f'<line number="{line}" hits="1"/>' for line in lines)
+        xml = f'<coverage><class filename="Source/Demo.cpp">{rows}</class></coverage>'
+        (directory / name).write_text(xml, encoding='utf-8')
+
+    write('tests.cobertura.xml', [10, 11])
+    write('startup.cobertura.xml', [10])
+    write('tests.raw.cobertura.xml', [10, 11])
+    write('zzz-stale.cobertura.xml', [12])
+    assert unreal_covered_lines(tmp_path, source) == {11}
+
+
+def test_unreal_coverage_needs_readable_current_report_pair(tmp_path):
+    directory = tmp_path / 'target/coverage/cpp'
+    directory.mkdir(parents=True)
+    (directory / 'tests.cobertura.xml').write_text('<coverage/>', encoding='utf-8')
+    with pytest.raises(FileNotFoundError, match='startup.cobertura.xml'):
+        unreal_covered_lines(tmp_path, tmp_path / 'Demo.cpp')
+    (directory / 'startup.cobertura.xml').write_text('<', encoding='utf-8')
+    with pytest.raises(ValueError, match='unreadable Unreal coverage report'):
+        unreal_covered_lines(tmp_path, tmp_path / 'Demo.cpp')
 
 
 def test_jacoco_marks_lines_with_covered_instructions(tmp_path):

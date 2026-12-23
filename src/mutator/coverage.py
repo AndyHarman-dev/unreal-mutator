@@ -246,6 +246,24 @@ def _go_lines(root: Path, profile, source_path: str) -> set[int] | None:
     return covered
 
 
+def unreal_covered_lines(root: Path, source_path: Path) -> set[int] | None:
+    """Use only the fresh test report and its paired startup baseline for scoring."""
+    ensure_crapper()
+    from crapper.cobertura import STARTUP_REPORT, TESTS_REPORT, parse_cobertura, subtract_startup
+
+    directory = root / 'target' / 'coverage' / 'cpp'
+
+    def read(name):
+        path = directory / name
+        try:
+            return parse_cobertura(path.read_text(encoding='utf-8-sig'))
+        except (ET.ParseError, ValueError) as exc:
+            raise ValueError(f'unreadable Unreal coverage report {path}: {exc}') from exc
+
+    reports = subtract_startup(read(TESTS_REPORT), read(STARTUP_REPORT))
+    return _covered_from_pairs(_lookup(reports, source_path.resolve().as_posix()))
+
+
 def covered_lines(root: Path, source_path: Path, language: str) -> set[int] | None:
     """Lines with a hit, or None when this file is absent from coverage."""
 

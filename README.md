@@ -127,6 +127,37 @@ The baseline command has to pass before any mutant runs. A mutant's timeout is t
 
 Coverage is generated with crapper's commands unless `--use-existing-coverage` or `--no-coverage` is set. A file missing from the report is treated as uncovered, and the run says so. Swift coverage is the JSON crapper writes under `target/coverage/swift/`: llvm-cov export after `swift test --enable-code-coverage`, or `xcrun xccov view --report --json` after `xcodebuild test -enableCodeCoverage YES`. A hit region marks every line from its start through its end. A nested region with count zero leaves those lines uncovered, and a line in no region is uncovered. An xccov summary has no regions, so the function's line is covered when that function has covered lines.
 
+## Unreal C++ (preview)
+
+Use a **writable, disposable project workspace** with the `.uproject` at its root. Close other editors and do not edit the workspace during a run. The preview supports an installed Win64 x64 shared Development Editor target, one implementation file, and at most 16 selected sites. It rejects linked input/output paths and additional project or plugin directories; it is not a sandbox for project build scripts or tests. It does not open files in Perforce or change read-only permissions. `--scan` remains read-only and can inventory headers as well.
+
+```bash
+./mutator --root 'C:/path/to/project-copy' --scan --no-coverage -s Source
+./mutator --root 'C:/path/to/project-copy' --unreal-target SampleEditor \
+  --test-filter Sample.Inventory --lines 42,46 Source/Sample/Inventory.cpp
+```
+
+Use an explicit editor target present as `Source/<Name>.Target.cs`. The filter is a single automation name or substring; it may come from `[tests] default_filter` in `.ubmode/unreal.toml`. Unreal coverage uses crapper and requires a fresh measurement on an up-to-date baseline build; `--no-coverage` tries all sites in the selected lines or file. The preview does not accept existing coverage or custom commands and does not carry forward previous verdicts. `[tests] nullrhi` and `timeout_seconds` apply; `--timeout-factor` does not.
+
+- **Execution:** build and test the original C++ and module rules first. The only temporary change for that baseline is enabling the reporter plugin. Each mutant is applied to source, rebuilt and tested in a fresh editor process. The runner must finish with the same test inventory, the selected receipt's module DLL loaded, a terminal report and exit code 0. Use deterministic tests that do not depend on state left on disk or in external services. `--no-schemata` is accepted for compatibility; same-process schema batching is experimental and cannot produce a CLI score.
+- **Scoring:** a completed test failure kills a mutant. MSVC compilation rejections appear as `EXCLUDED`, outside both outcome counts. A failed baseline, incorrect build, missing tests, crash, timeout, or unfinished trial stops the run without writing a snapshot. Empty selections or all-excluded runs also produce no snapshot.
+- **Restore:** the tool restores the source and `.uproject`, checks original input bytes and rebuilds the clean editor before writing a snapshot. The plugin copy, logs, test reports and recovery copies stay in `target/ubmut-*`. If `target/ubmut-pending.json` remains, stop using that workspace. Inspect the reported conflict and `journal.json` in each unverified `stage-N/`, latest first. That stage holds the planned originals; `displaced-on-stage/` and `displaced-on-restore/` hold files actually moved aside and can contain newer saves, even if a stage recorded a restore before a late save. Compare them with the current files (a path can be missing if interrupted between moves). Recover any intervening edits before restoring and rebuilding. Remove the marker only after verifying the original files and a successful clean build.
+
+The scanner uses crapper's offset-preserving macro rewrite, but does not select a synthetic preprocessor branch for mutation. Declaration conditions are not negated. Template arguments, `case` values and compile-time contexts remain excluded. C++ execution requires `--unreal-target`; it does not fall back to another language's runner.
+
+### Reproduce the Unreal validation
+
+From the repository on Windows Git Bash with UE 5.8 and the Win64 build toolchain, choose a **new** scratch directory for each run:
+
+```bash
+PYTHONPATH=src .venv/Scripts/python.exe tests/fixtures/unreal_schema_probe.py \
+  'C:/path/to/UE_5.8' 'C:/path/to/probe-isolated' --cli naive
+PYTHONPATH=src .venv/Scripts/python.exe tests/fixtures/unreal_schema_probe.py \
+  'C:/path/to/UE_5.8' 'C:/path/to/probe-failed-baseline' --cli baseline-failure
+```
+
+The first probe kills a boundary mutant whose result is cached in a local static, leaves an unexercised mutant alive, and excludes a variant rejected by MSVC. The second runs a failing baseline and verifies that no mutant was scored. Both check original file bytes, marker removal and the expected snapshot behavior. They are not part of the default suite. `tests/test_cpp_schema.py` exercises the separate schema experiment with MSVC (`cl`) or `c++` on `PATH`; those tests are not sufficient to make it a scoring mode.
+
 ## Development
 
 ```bash

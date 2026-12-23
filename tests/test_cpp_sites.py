@@ -153,14 +153,14 @@ def test_a_cpp_test_path_and_generated_files_are_not_selected(tmp_path):
     assert [path.name for path in files] == ["Demo.cpp"]
 
 
-def test_a_cpp_run_without_a_test_command_is_a_clear_skip(tmp_path, capsys):
+def test_a_cpp_run_requires_explicit_opt_in(tmp_path, capsys):
     from mutator.cli import run
 
-    path = _module(tmp_path, "Demo.cpp", SOURCE)
+    _module(tmp_path, "Demo.cpp", SOURCE)
     code = run(["--no-coverage", "--mutate-all", "--root", str(tmp_path), "Source/Game/Demo.cpp"])
-    assert code == 0
+    assert code == 1
     err = capsys.readouterr().err
-    assert "mutation runs for C++ are not built yet" in err
+    assert "require --unreal-target" in err
     assert "--scan lists sites" in err
 
 

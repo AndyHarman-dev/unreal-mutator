@@ -107,6 +107,8 @@ def _forms(
     covered: dict[str, bool],
     outcomes: dict[str, str],
     lines: set[int] | None,
+    *,
+    unrun_as_survived: bool = True,
 ) -> list[FormResult]:
     spans = form_spans(source, path, root)
     digests = form_digests(source, path, root)
@@ -127,7 +129,7 @@ def _forms(
                 killed += 1
             elif status == "survived":
                 survived += 1
-            elif lines is None:
+            elif lines is None and unrun_as_survived:
                 survived += 1
         forms.append(
             FormResult(
@@ -362,6 +364,38 @@ def mutate_file(
         sites=found,
         statuses=_statuses(found, covered, outcomes),
     )
+
+
+def mutate_unreal_file(
+    setup, root: Path, *, covered_lines: set[int] | None, ignore_coverage: bool,
+    lines: set[int] | None, verbose: bool,
+) -> RunResult:
+    from mutator.unreal_run import UnrealRunError, execute
+    from mutator.unreal_stage import check_project_trees
+
+    path = setup.source
+    decoded = _decode(path)
+    if decoded is None:
+        raise UnrealRunError(f'{path} is not UTF-8')
+    original, source = decoded
+    file_key = source_key(path, root)
+    found = sites_in_file(source, path, root, file_key)
+    covered = _coverage_map(found, covered_lines, ignore_coverage)
+    _warn_uncovered(file_key, found, covered_lines, ignore_coverage)
+    # The shared history has no editor-target, test-filter or test provenance.
+    selected = [site for site in found if covered[site.mutation_id] and (lines is None or site.line in lines)]
+    executed = execute(setup, original, selected, verbose=verbose)
+    outcomes = executed.verdicts
+    for site in selected:
+        if reason := executed.excluded.get(site.mutation_id):
+            print(f'EXCLUDED {site.file}:{site.line} {site.description}: {reason}', file=sys.stderr)
+    if not executed.verdicts:
+        raise UnrealRunError('all selected C++ sites were excluded; no snapshot written')
+    forms = _forms(source, path, root, file_key, found, covered, outcomes, lines, unrun_as_survived=False)
+    check_project_trees(root)
+    written = write_results(root, file_key, forms, outcomes)
+    return RunResult(path=file_key, forms=forms, written=[item.as_posix() for item in written],
+                     sites=found, statuses=_statuses(found, covered, outcomes))
 
 
 def scan_file(

@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mutator.crapper_link import ensure_crapper
-from mutator.coverage import covered_lines
-from mutator.engine import mutate_file, restore_backups, scan_file
+from mutator.coverage import covered_lines, unreal_covered_lines
+from mutator.engine import mutate_file, mutate_unreal_file, restore_backups, scan_file
 from mutator.report import format_results, format_site_log
 from mutator.runner import CommandRunner
 from mutator.sources import is_mutable_source, is_skipped_test, iter_source_files
@@ -94,9 +94,14 @@ Options:
                                 exists.
   --lines <n,n,...>             Run only mutations on these source lines.
   --no-coverage                 Treat every site as covered.
-  --test-filter NAME            C++ (Unreal): the automation test filter the
-                                coverage run uses; else [tests] default_filter
-                                in .ubmode/unreal.toml.
+  --test-filter NAME            C++ (Unreal): automation test filter for
+                                coverage and mutations; else [tests]
+                                default_filter in .ubmode/unreal.toml.
+  --unreal-target NAME          Unreal preview: opt in to a Win64 mutation
+                                run for one .cpp file in a writable, disposable
+                                project. Close other editors before running.
+  --no-schemata                 Unreal: compatibility alias (fresh editor per mutant is always used)
+                                instead of compiling one instrumented batch.
   --use-existing-coverage       Read coverage already on disk. Same as
                                 --reuse-coverage.
   --reuse-coverage              Read coverage already on disk.
@@ -182,6 +187,8 @@ class Options:
     use_existing_coverage: bool = False
     coverage_command: str | None = None
     test_filter: str | None = None
+    unreal_target: str | None = None
+    no_schemata: bool = False
     test_command: str | None = None
     xcode_scheme: str | None = None
     xcode_destination: str | None = None
@@ -273,6 +280,14 @@ def parse_args(argv: list[str] | None = None) -> Options:
             if arg == "--lines":
                 options.lines = _lines(_take(args, index, arg))
                 index += 2
+                continue
+            if arg == "--unreal-target":
+                options.unreal_target = _take(args, index, arg)
+                index += 2
+                continue
+            if arg == "--no-schemata":
+                options.no_schemata = True
+                index += 1
                 continue
             if arg == "--test-filter":
                 options.test_filter = _take(args, index, arg)
@@ -619,21 +634,20 @@ def run(argv: list[str] | None = None) -> int:
         print(exc.message, file=sys.stderr)
         return exc.code
     if not files:
+        if options.unreal_target and not options.scan:
+            print('No source file selected for Unreal mutation.', file=sys.stderr)
+            return 1
         print("No source files to mutate.")
         return 0
     if options.scan:
         coverage = _prepare_coverage(options, root, files)
         return coverage if coverage != 0 else _scan(options, root, files)
-    if _has_cpp(files):
-        # C++ mutants would each need a UBT rebuild; the runner (plan 4.4 step 2)
-        # is not built, so the run stops here, before the worker preflight:
-        # a C++ run never reaches the workers.
-        print(
-            "Skipping C++ files: mutation runs for C++ are not built yet; --scan lists sites. "
-            "Complexity and coverage still work through crapper.",
-            file=sys.stderr,
-        )
-        return 0
+    if options.unreal_target:
+        return _run_unreal(options, root, files)
+    if options.no_schemata or _has_cpp(files):
+        print("C++ mutation runs require --unreal-target in a disposable workspace; --scan lists sites.",
+              file=sys.stderr)
+        return 1
     missing = _require_symlink_privilege()
     if missing:
         print(missing, file=sys.stderr)
@@ -647,6 +661,53 @@ def run(argv: list[str] | None = None) -> int:
         if coverage != 0:
             return coverage
         return _mutate_files(options, root, files)
+
+
+def _run_unreal(options: Options, root: Path, files: list[Path]) -> int:
+    from mutator.unreal_run import UnrealRunError, check_workspace, make_setup, verify_editor_build
+    from mutator.unreal_stage import StageError
+
+    if len(files) != 1 or not _has_cpp(files):
+        print('--unreal-target requires exactly one C++ source file.', file=sys.stderr)
+        return 1
+    if options.max_workers not in {None, 1} or options.test_command or options.coverage_command:
+        print('The Unreal preview uses sequential fresh editors and the UE automation runner, not custom commands.',
+              file=sys.stderr)
+        return 1
+    if options.use_existing_coverage and not options.no_coverage:
+        print('The Unreal preview needs fresh coverage for the selected tests, or --no-coverage.', file=sys.stderr)
+        return 1
+    if options.since_last_run:
+        print('The Unreal preview does not accept --since-last-run; each selected site runs again.', file=sys.stderr)
+        return 1
+    crapper = ensure_crapper()
+    try:
+        (path,) = files
+        setup = make_setup(root, path, options.unreal_target, options.test_filter)
+        marker = root / 'target' / 'ubmut-pending.json'
+        editor_lock = root / 'Saved' / 'ubmode' / 'tests.lock'
+        with crapper.concurrency.project_test_lock(root), crapper.concurrency.exclusive(editor_lock, 'Unreal tests'):
+            if marker.exists():
+                raise StageError(f'interrupted Unreal mutation run; inspect {marker} before running coverage or builds')
+            check_workspace(setup)
+            if not options.no_coverage:
+                verify_editor_build(setup)
+                if _prepare_coverage(options, root, files):
+                    return 2
+            result = mutate_unreal_file(
+                setup, root, covered_lines=None if options.no_coverage else unreal_covered_lines(root, path),
+                ignore_coverage=options.no_coverage, lines=options.lines, verbose=options.verbose,
+            )
+    except (UnrealRunError, StageError, OSError, ValueError) as exc:
+        print(f'Unreal mutation stopped: {exc}', file=sys.stderr)
+        return 2
+    forms, paths = [], []
+    status = _record(result, forms, paths)
+    if forms:
+        print(format_results(forms), end='')
+    for path in paths:
+        print(f'Wrote {path}', file=sys.stderr)
+    return _finish(status == 'baseline', status == 'survived')
 
 
 def _has_cpp(files: list[Path]) -> bool:
