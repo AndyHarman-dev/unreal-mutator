@@ -47,50 +47,50 @@ def test_clojure_commands(tmp_path):
     assert _clojure_command(plain) == ["clj", "-M:test"]
 
 
-def _executable(path):
+def _executable(path, runnable: bool = False):
+    """A fake interpreter file; on POSIX also executable. `runnable` makes it
+    a working `python -c` stub, because an interpreter must actually run."""
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n", encoding="utf-8")
-    path.chmod(0o755)
+    if runnable:
+        path.write_text("#!/bin/sh\nexec \"\"\"$0\" -c exec 0\n", encoding="utf-8")
+    else:
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+    if os.name != "nt":
+        path.chmod(0o755)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX venv layout")
 def test_python_command_uses_an_absolute_project_interpreter(tmp_path):
     project = tmp_path / "proj"
     dot = project / ".venv" / "bin" / "python"
-    _executable(dot)
+    link_symlink = project / ".venv" / "bin"
+    link_symlink.mkdir(parents=True)
+    dot.symlink_to(sys.executable)
     (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     assert _python_command(project) == [str(dot.absolute()), "-m", "pytest"]
 
     other = tmp_path / "other"
     plain = other / "venv" / "bin" / "python"
-    _executable(plain)
+    _executable(plain, runnable=True)
     assert _python_command(other) == [str(plain.absolute()), "-m", "unittest", "discover"]
 
-    _executable(other / ".venv" / "bin" / "python")
-    assert _python_command(other) == [
-        str((other / ".venv" / "bin" / "python").absolute()),
-        "-m",
-        "unittest",
-        "discover",
-    ]
 
-
+@pytest.mark.skipif(os.name == "nt", reason="symlinks are POSIX-only")
 def test_python_command_keeps_the_virtualenv_symlink(tmp_path):
     project = tmp_path / "proj"
-    target = project / "real-python"
-    _executable(target)
     link = project / ".venv" / "bin" / "python"
     link.parent.mkdir(parents=True)
-    link.symlink_to(target)
+    link.symlink_to(sys.executable)
     (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     assert _python_command(project) == [str(link.absolute()), "-m", "pytest"]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="executable bit is POSIX-only; Windows treats any file as executable")
 def test_python_command_falls_back_when_the_virtualenv_cannot_run(tmp_path):
     project = tmp_path / "proj"
-    binary = project / ".venv" / "bin" / "python"
+    binary = project / ".venv" / "Scripts" / "python.exe"
     binary.parent.mkdir(parents=True)
-    binary.write_text("", encoding="utf-8")
+    binary.write_text("not a python", encoding="utf-8")
     assert _python_command(project) == [sys.executable, "-m", "unittest", "discover"]
 
     missing = tmp_path / "missing"

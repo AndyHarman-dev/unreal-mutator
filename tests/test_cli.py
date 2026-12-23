@@ -145,6 +145,25 @@ def test_mutation_holds_the_project_test_lock_and_scan_does_not(tmp_path, monkey
     assert not held.get(key)
 
 
+def test_a_missing_symlink_privilege_stops_the_run_with_a_message(tmp_path, monkeypatch, capsys):
+    """Without the Windows symlink privilege, the run says so instead of crashing in a worker."""
+
+    import mutator.cli as cli
+    from mutator import workers
+
+    def no_privilege(link, target):
+        raise OSError(1314, "A required privilege is not held by the client")
+
+    monkeypatch.setattr(workers, "symlink", no_privilege)
+    path = tmp_path / "src" / "demo.py"
+    path.parent.mkdir()
+    path.write_text("def place(x):\n    return x > 0\n", encoding="utf-8")
+    code = cli.run(["--no-coverage", "--root", str(tmp_path), "src/demo.py"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "symbolic links" in err and "--scan" in err
+
+
 def test_blocked_cpp_coverage_is_reported_not_raised(tmp_path, monkeypatch, capsys):
     from mutator.cli import _prepare_coverage
     from mutator.crapper_link import ensure_crapper

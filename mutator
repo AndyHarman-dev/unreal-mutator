@@ -29,11 +29,10 @@ if [ ! -f "$STAMP" ]; then
   if [ "$held" -eq 1 ]; then
     trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
     if [ ! -f "$STAMP" ]; then
+      # Recreate the venv every time: an interrupted install can leave one
+      # that runs but has no pip, which `python -m venv` repairs.
+      python3 -m venv "$ROOT/.venv" || python -m venv "$ROOT/.venv"
       PY=$(python_path)
-      if [ ! -x "$PY" ]; then
-        python3 -m venv "$ROOT/.venv" || python -m venv "$ROOT/.venv"
-        PY=$(python_path)
-      fi
       "$PY" -m pip install -e "$ROOT" || exit 1
       touch "$STAMP"
     fi

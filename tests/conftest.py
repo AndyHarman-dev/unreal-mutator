@@ -36,6 +36,20 @@ SYMLINK_TESTS = {
     "test_symlink_replaces_a_file_and_creates_a_missing_parent",
 }
 
+# Tests that drive a full mutation run (workers and all). On a machine with
+# no symlink privilege the run now stops with the preflight message instead,
+# so these follow the workers tests out of the suite there.
+MUTATION_RUN_TESTS = {
+    "test_real_python_mutants_update_the_snapshot",
+    "test_a_failed_coverage_command_does_not_read_the_report",
+    "test_mutation_holds_the_project_test_lock_and_scan_does_not",
+    "test_blocked_cpp_coverage_is_reported_not_raised",
+    "test_cli_exit_codes_follow_kills_baseline_failure_and_an_empty_tree",
+    "test_a_scan_does_not_restore_a_backup_and_a_run_does",
+    "test_a_failing_xcodebuild_baseline_records_no_kills",
+    "test_a_swift_run_records_killed_and_survived_on_the_crapper_namespace",
+}
+
 POSIX_TOOL_TESTS = {
     "test_a_go_package_path_is_one_argument",
     "test_a_run_invokes_swift_test_and_xcodebuild_with_the_destination",
@@ -53,6 +67,8 @@ def pytest_collection_modifyitems(config, items):
     symlinks = _can_symlink()
     for item in items:
         if item.name in SYMLINK_TESTS and not symlinks:
+            item.add_marker(no_symlink)
+        if item.name in MUTATION_RUN_TESTS and not symlinks:
             item.add_marker(no_symlink)
         if item.name in POSIX_TOOL_TESTS and os.name == "nt":
             item.add_marker(no_posix)

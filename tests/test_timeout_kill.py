@@ -63,6 +63,7 @@ def test_an_interrupted_run_kills_the_child(tmp_path, monkeypatch):
             killed.append(self.pid)
             raise KeyboardInterrupt
 
+    monkeypatch.setattr(runner, "_WINDOWS", True)
     monkeypatch.setattr(runner.subprocess, "Popen", InterruptedPopen)
     monkeypatch.setattr(runner, "_windows_kill_tree", lambda process: killed.append("tree:" + str(process.pid)))
     with pytest.raises(KeyboardInterrupt):

@@ -88,6 +88,8 @@ def _windows_kill_tree(process: subprocess.Popen) -> bool:
         ["taskkill", "/PID", str(process.pid), "/T", "/F"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -138,6 +140,8 @@ class CommandRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",  # a test tool may print bytes no code page covers
                 env=environment,
                 **_new_group_options(),
             )
@@ -203,17 +207,34 @@ def _clojure_command(directory: Path) -> list[str]:
     return ["clj", "-M:test"]
 
 
+def _runs_python(interpreter: str) -> bool:
+    """The interpreter starts and runs Python; a stale venv stub does not."""
+
+    try:
+        result = subprocess.run(
+            [interpreter, "-c", "import sys"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def _project_interpreter(directory: Path) -> str:
     """The project's virtualenv, or this process when the project has none.
 
     The path stays absolute and the symlink is left in place. A worker does
     not link ``.venv``, and resolving ``bin/python`` would leave the virtualenv.
+    A venv whose interpreter no longer runs (its base Python was removed) is
+    passed over, the way `os.access` executability was meant to work.
     """
 
     for name in (".venv", "venv"):
         for relative in (("bin", "python"), ("Scripts", "python.exe")):
             candidate = (directory / name / Path(*relative)).absolute()
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+            if candidate.is_file() and _runs_python(str(candidate)):
                 return str(candidate)
     return sys.executable
 

@@ -94,6 +94,9 @@ Options:
                                 exists.
   --lines <n,n,...>             Run only mutations on these source lines.
   --no-coverage                 Treat every site as covered.
+  --test-filter NAME            C++ (Unreal): the automation test filter the
+                                coverage run uses; else [tests] default_filter
+                                in .ubmode/unreal.toml.
   --use-existing-coverage       Read coverage already on disk. Same as
                                 --reuse-coverage.
   --reuse-coverage              Read coverage already on disk.
@@ -144,7 +147,7 @@ Exit codes:
   0  every executed mutant was killed, or there was nothing to run
   1  usage error
   2  baseline tests failed
-  3  at least one mutant survived
+  3  at least one mutant survived, or C++ coverage could not be measured
 
 Coverage, when it is produced, uses the same commands as crapper:
   Clojure      clj -M:cov --lcov
@@ -178,6 +181,7 @@ class Options:
     no_coverage: bool = False
     use_existing_coverage: bool = False
     coverage_command: str | None = None
+    test_filter: str | None = None
     test_command: str | None = None
     xcode_scheme: str | None = None
     xcode_destination: str | None = None
@@ -268,6 +272,10 @@ def parse_args(argv: list[str] | None = None) -> Options:
                 continue
             if arg == "--lines":
                 options.lines = _lines(_take(args, index, arg))
+                index += 2
+                continue
+            if arg == "--test-filter":
+                options.test_filter = _take(args, index, arg)
                 index += 2
                 continue
             if arg == "--no-coverage":
@@ -483,7 +491,7 @@ def _prepare_coverage(options: Options, root: Path, files: list[Path]) -> int:
     from crapper.unreal_coverage import CoverageBlocked
 
     try:
-        code = crapper.runners.run_coverage(root, files, None)
+        code = crapper.runners.run_coverage(root, files, None, test_filter=options.test_filter)
     except CoverageBlocked as exc:  # Unreal C++: stale build, no test filter, ...
         print(f"C++ coverage could not be measured: {exc}", file=sys.stderr)
         return 3
@@ -616,6 +624,10 @@ def run(argv: list[str] | None = None) -> int:
     if options.scan:
         coverage = _prepare_coverage(options, root, files)
         return coverage if coverage != 0 else _scan(options, root, files)
+    missing = _require_symlink_privilege()
+    if missing:
+        print(missing, file=sys.stderr)
+        return 2
     # Mutation edits sources and runs the tests: one such run per project at a
     # time, shared with crapper's coverage runs, so another agent never tests a
     # mutant or has its backups restored away mid-run.
@@ -625,6 +637,29 @@ def run(argv: list[str] | None = None) -> int:
         if coverage != 0:
             return coverage
         return _mutate_files(options, root, files)
+
+
+def _require_symlink_privilege() -> str | None:
+    """Workers mutate files in symlink overlays; Windows needs a privilege for that.
+
+    Without it the first worker would die mid-run with a raw traceback.
+    """
+
+    import tempfile
+
+    from mutator import workers
+
+    with tempfile.TemporaryDirectory() as scratch:
+        link = Path(scratch) / "link"
+        try:
+            workers.symlink(link, Path(scratch))
+        except OSError as exc:
+            return (
+                "mutation workers need to create symbolic links, which Windows "
+                f"does not allow here ({exc}). Enable Developer Mode or run as "
+                "an administrator, or use --scan."
+            )
+    return None
 
 
 def _tolerate_console_encoding() -> None:
